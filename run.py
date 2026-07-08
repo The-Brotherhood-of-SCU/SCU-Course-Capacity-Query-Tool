@@ -523,6 +523,84 @@ def enrich_selected_counts(session: requests.Session, courses: list) -> None:
             course["yxrs"] = cache[key]
 
 
+def first_non_empty(course: dict, fields: tuple[str, ...]) -> str:
+    for field in fields:
+        value = course.get(field)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def normalize_weekday(value: str) -> str:
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    if "周" in value or "星期" in value:
+        return value
+
+    weekday_map = {
+        "1": "周一",
+        "2": "周二",
+        "3": "周三",
+        "4": "周四",
+        "5": "周五",
+        "6": "周六",
+        "7": "周日",
+        "0": "周日",
+    }
+    return weekday_map.get(value, value)
+
+
+def parse_positive_int(value) -> int | None:
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def normalize_sections(value: str, duration=None) -> str:
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    if "节" in value:
+        return value
+
+    compact = value.replace(",", "-").replace("，", "-")
+    start = parse_positive_int(compact)
+    section_count = parse_positive_int(duration)
+    if start is not None and section_count and section_count > 1:
+        return f"第{start}-{start + section_count - 1}节"
+
+    return f"第{compact}节"
+
+
+def get_course_time(course: dict) -> str:
+    direct_time = first_non_empty(course, (
+        "sksj", "sksjms", "sksjxx", "sksjStr", "sksj_str", "sjdd",
+        "SKSJ", "SKSJMS", "SKSJXX", "SJDD",
+    ))
+    if direct_time:
+        return direct_time
+
+    weekday = normalize_weekday(first_non_empty(course, (
+        "xqj", "xqjmc", "skxq", "skxqj", "XQJ", "XQJMC", "SKXQ", "SKXQJ",
+    )))
+    section_value = first_non_empty(course, (
+        "jcs", "jc", "skjc", "JCS", "JC", "SKJC",
+    ))
+    section_duration = first_non_empty(course, (
+        "cxjc", "CXJC",
+    ))
+    sections = normalize_sections(section_value, section_duration)
+    weeks = first_non_empty(course, (
+        "zcsm", "skzc", "ZCSM", "SKZC",
+    ))
+
+    parts = [part for part in (weekday, sections, weeks) if part]
+    return " ".join(parts) if parts else "-"
+
+
 def normalize_course_records(courses: list) -> list:
     """
     Add lowercase aliases for the newer courseCurriculum API fields.
@@ -543,6 +621,21 @@ def normalize_course_records(courses: list) -> list:
         "ZXJXJHM": "zxjxjhm",
         "KSLXMC": "kslxmc",
         "KSLXDM": "kslxdm",
+        "KKXQM": "kkxqm",
+        "JXLM": "jxlm",
+        "JASM": "jasm",
+        "ZCSM": "zcsm",
+        "SKSJ": "sksj",
+        "SKSJMS": "sksjms",
+        "SJDD": "sjdd",
+        "XQJ": "xqj",
+        "XQJMC": "xqjmc",
+        "SKXQ": "skxq",
+        "JCS": "jcs",
+        "JC": "jc",
+        "SKJC": "skjc",
+        "CXJC": "cxjc",
+        "SKZC": "skzc",
         "RN": "rn",
     }
 
@@ -553,7 +646,7 @@ def normalize_course_records(courses: list) -> list:
 
         item = course.copy()
         for source_field, target_field in aliases.items():
-            if target_field not in item and source_field in item:
+            if source_field in item and (target_field not in item or not str(item.get(target_field) or "").strip()):
                 item[target_field] = item[source_field]
         normalized.append(item)
 
@@ -714,14 +807,14 @@ def display_course_capacity(courses: list) -> None:
 
     if has_capacity_data:
         # 有容量数据的显示格式
-        print("\n" + "=" * 110)
-        print(f"{'序号':<6}{'课程号':<12}{'课序号':<8}{'课程名称':<26}{'教师':<10}{'课容量':<8}{'课余量':<8}{'已选':<6}")
-        print("-" * 110)
+        print("\n" + "=" * 135)
+        print(f"{'序号':<6}{'课程号':<12}{'课序号':<8}{'课程名称':<24}{'教师':<10}{'上课时间':<22}{'课容量':<8}{'课余量':<8}{'已选':<6}")
+        print("-" * 135)
     else:
         # 无容量数据的显示格式（课表查询页面）
-        print("\n" + "=" * 90)
-        print(f"{'序号':<6}{'课程号':<12}{'课序号':<8}{'课程名称':<30}{'教师':<12}{'学分':<6}{'学时':<6}")
-        print("-" * 90)
+        print("\n" + "=" * 118)
+        print(f"{'序号':<6}{'课程号':<12}{'课序号':<8}{'课程名称':<28}{'教师':<12}{'上课时间':<22}{'学分':<6}{'学时':<6}")
+        print("-" * 118)
         print_log("提示：当前使用课表查询页面，不显示实时容量数据", "INFO")
 
     for idx, course in enumerate(courses, 1):
@@ -730,6 +823,7 @@ def display_course_capacity(courses: list) -> None:
         seq_num = course.get('kxh') or ''
         name = course.get('kcm') or ''
         teacher = course.get('skjs') or ''
+        course_time = get_course_time(course)
 
         if has_capacity_data:
             # 获取容量信息
@@ -765,11 +859,12 @@ def display_course_capacity(courses: list) -> None:
                     selected_str = "-"
 
             # 截断过长的文本
-            name = name[:24] if len(name) > 24 else name
+            name = name[:22] if len(name) > 22 else name
             teacher = teacher[:8] if len(teacher) > 8 else teacher
+            course_time = course_time[:20] if len(course_time) > 20 else course_time
 
             # 格式化输出
-            print(f"{idx:<6}{course_id:<12}{seq_num:<8}{name:<26}{teacher:<10}"
+            print(f"{idx:<6}{course_id:<12}{seq_num:<8}{name:<24}{teacher:<10}{course_time:<22}"
                   f"{total_capacity_str:<8}{remaining_str:<8}{selected_str:<6}")
         else:
             # 无容量数据的显示
@@ -777,15 +872,16 @@ def display_course_capacity(courses: list) -> None:
             xs = course.get('xs', '-')
 
             # 截断过长的文本
-            name = name[:28] if len(name) > 28 else name
+            name = name[:26] if len(name) > 26 else name
             teacher = teacher[:10] if len(teacher) > 10 else teacher
+            course_time = course_time[:20] if len(course_time) > 20 else course_time
 
-            print(f"{idx:<6}{course_id:<12}{seq_num:<8}{name:<30}{teacher:<12}{str(xf):<6}{str(xs):<6}")
+            print(f"{idx:<6}{course_id:<12}{seq_num:<8}{name:<28}{teacher:<12}{course_time:<22}{str(xf):<6}{str(xs):<6}")
 
     if has_capacity_data:
-        print("=" * 110)
+        print("=" * 135)
     else:
-        print("=" * 90)
+        print("=" * 118)
     print_log(f"共找到 {len(courses)} 门课程", "SUCCESS")
 
 
@@ -800,6 +896,7 @@ def display_course_detail(course: dict) -> None:
     print(f"教师: {course.get('skjs', 'N/A')}")
     print(f"学分: {course.get('xf', 'N/A')}")
     print(f"学时: {course.get('xs', 'N/A')}")
+    print(f"上课时间: {get_course_time(course)}")
     print(f"课容量: {course.get('bkskrl', 'N/A')}")
     print(f"课余量: {course.get('bkskyl', 'N/A')}")
     print(f"已选人数: {course.get('yxrs', 'N/A')}")
